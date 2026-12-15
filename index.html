@@ -1,0 +1,1823 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>AR Hand Portal — Real-time 4-Point Gesture Compositor</title>
+
+  <!-- MediaPipe Hands & Camera Utils (CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #07090f;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Hidden raw webcam feed */
+    #webcam {
+      display: none;
+    }
+
+    /* Fullscreen AR Canvas */
+    #ar-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+
+    /* Loading / Error Overlay */
+    #status-overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: radial-gradient(circle at center, rgba(15, 23, 42, 0.85), rgba(7, 9, 15, 0.96));
+      backdrop-filter: blur(12px);
+      z-index: 30;
+      transition: opacity 0.45s ease, visibility 0.45s ease;
+    }
+
+    #status-overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .spinner {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: 3px solid rgba(148, 163, 184, 0.25);
+      border-top-color: #38bdf8;
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    #status-title {
+      font-size: 1.05rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: #e2e8f0;
+    }
+
+    #status-desc {
+      font-size: 0.85rem;
+      color: #94a3b8;
+      text-align: center;
+      max-width: 440px;
+      line-height: 1.6;
+      padding: 0 16px;
+    }
+
+    #status-detail {
+      display: none;
+      font-size: 0.76rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #fda4af;
+      background: rgba(244, 63, 94, 0.12);
+      border: 1px solid rgba(244, 63, 94, 0.3);
+      border-radius: 8px;
+      padding: 8px 12px;
+      max-width: 460px;
+      word-break: break-word;
+      text-align: center;
+    }
+
+    #status-actions {
+      display: none;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 6px;
+    }
+
+    .status-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: #f1f5f9;
+      font-size: 0.84rem;
+      font-weight: 500;
+      padding: 10px 18px;
+      border-radius: 999px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+    }
+
+    .status-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    .status-btn.primary {
+      background: rgba(56, 189, 248, 0.24);
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #e0f2fe;
+    }
+
+    .status-btn.primary:hover {
+      background: rgba(56, 189, 248, 0.36);
+    }
+
+    /* Floating Minimal Control Bar */
+    .control-bar {
+      position: fixed;
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 9px;
+      max-width: calc(100vw - 20px);
+      overflow-x: auto;
+      scrollbar-width: none;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.68);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      z-index: 20;
+    }
+
+    .control-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.06);
+      color: #e2e8f0;
+      font-size: 0.8rem;
+      font-weight: 500;
+      padding: 9px 13px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.12s ease;
+    }
+
+    @media (max-width: 520px) {
+      .ctrl-btn {
+        font-size: 0.74rem;
+        padding: 8px 10px;
+        gap: 5px;
+      }
+      .divider {
+        display: none;
+      }
+    }
+
+    .ctrl-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+
+    .ctrl-btn:active {
+      transform: scale(0.97);
+    }
+
+    .ctrl-btn.active {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+    }
+
+    .ctrl-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+
+    .divider {
+      width: 1px;
+      height: 20px;
+      background: rgba(255, 255, 255, 0.12);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+
+    #image-input {
+      display: none;
+    }
+
+    /* Subtle Toast Notification */
+    #toast {
+      position: fixed;
+      top: calc(20px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%) translateY(-10px);
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(12px);
+      font-size: 0.8rem;
+      color: #e2e8f0;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 25;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    #toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <video id="webcam" playsinline webkit-playsinline muted autoplay></video>
+  <canvas id="ar-canvas"></canvas>
+
+  <!-- Initial Loading / Error Overlay -->
+  <div id="status-overlay">
+    <div class="spinner" id="status-spinner"></div>
+    <div id="status-title">カメラとハンドトラッキングを起動中...</div>
+    <div id="status-desc">カメラへのアクセスを許可してください。<br>両手の親指と人差し指を一度つまんでから広げると画像が現れます。</div>
+    <div id="status-detail"></div>
+    <div id="status-actions">
+      <button type="button" class="status-btn primary" id="retry-btn">カメラを再試行</button>
+      <a class="status-btn" id="open-tab-btn" target="_blank" rel="noopener noreferrer" style="display:none;">新しいタブで開く</a>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast"></div>
+
+  <!-- Minimal Floating Control Bar -->
+  <div class="control-bar" role="toolbar" aria-label="ARコントロール">
+    <button type="button" class="ctrl-btn" id="camera-toggle" title="インカメラ / 背面カメラを切り替え">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+        <polyline points="15 11 17 13 15 15"></polyline>
+        <polyline points="9 15 7 13 9 11"></polyline>
+      </svg>
+      <span id="camera-label">背面カメラへ</span>
+    </button>
+
+    <div class="divider"></div>
+
+    <label class="ctrl-btn" for="image-input" title="任意の画像を選択して差し替え">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+        <circle cx="8.5" cy="8.5" r="1.5"></circle>
+        <polyline points="21 15 16 10 5 21"></polyline>
+      </svg>
+      <span>画像</span>
+    </label>
+    <input type="file" id="image-input" accept="image/*" />
+
+    <div class="divider"></div>
+
+    <button type="button" class="ctrl-btn active" id="mode-toggle" title="映像合成モードを切り替え">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+        <polyline points="2 17 12 22 22 17"></polyline>
+        <polyline points="2 12 12 17 22 12"></polyline>
+      </svg>
+      <span id="mode-label">窓モード</span>
+    </button>
+
+    <div class="divider"></div>
+
+    <button type="button" class="ctrl-btn" id="debug-toggle" title="デバッグ情報の表示を切り替え">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="16 18 22 12 16 6"></polyline>
+        <polyline points="8 6 2 12 8 18"></polyline>
+      </svg>
+      <span id="debug-label">デバッグ: OFF</span>
+    </button>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =========================================================================
+      // Utility: 1€ Filter (One Euro Filter — Casiez et al., CHI 2012)
+      // 速度適応型ローパスフィルタ：静止時はジッター除去、高速移動時は低遅延追従
+      // =========================================================================
+      class LowPassFilter {
+        constructor(alpha, initVal = 0) {
+          this.y = initVal;
+          this.s = initVal;
+          this.initialized = false;
+          this.setAlpha(alpha);
+        }
+
+        setAlpha(alpha) {
+          this.a = Math.max(0.0001, Math.min(1.0, alpha));
+        }
+
+        filter(value, alpha) {
+          if (alpha !== undefined) this.setAlpha(alpha);
+          if (!this.initialized) {
+            this.s = value;
+            this.initialized = true;
+          } else {
+            this.s = this.a * value + (1.0 - this.a) * this.s;
+          }
+          this.y = value;
+          return this.s;
+        }
+
+        reset() {
+          this.initialized = false;
+          this.y = 0;
+          this.s = 0;
+        }
+      }
+
+      class OneEuroFilter {
+        /**
+         * @param {number} minCutoff 静止時の最小カットオフ周波数 (Hz)
+         * @param {number} beta      速度係数（大きいほど高速移動時のラグが減少）
+         * @param {number} dCutoff   微分（速度）推定用のカットオフ周波数 (Hz)
+         */
+        constructor(minCutoff = 1.0, beta = 0.007, dCutoff = 1.0) {
+          this.minCutoff = minCutoff;
+          this.beta = beta;
+          this.dCutoff = dCutoff;
+          this.xFilter = new LowPassFilter(1.0);
+          this.dxFilter = new LowPassFilter(1.0);
+          this.lastTime = null;
+        }
+
+        static alpha(cutoff, dt) {
+          const tau = 1.0 / (2.0 * Math.PI * cutoff);
+          return 1.0 / (1.0 + tau / dt);
+        }
+
+        filter(value, timestampSec) {
+          if (this.lastTime === null) {
+            this.lastTime = timestampSec;
+            this.xFilter.reset();
+            this.dxFilter.reset();
+            this.dxFilter.filter(0, 1.0);
+            return this.xFilter.filter(value, 1.0);
+          }
+
+          const dt = Math.max(1e-4, timestampSec - this.lastTime);
+          this.lastTime = timestampSec;
+
+          const prevVal = this.xFilter.initialized ? this.xFilter.s : value;
+          const dValue = (value - prevVal) / dt;
+          const edValue = this.dxFilter.filter(dValue, OneEuroFilter.alpha(this.dCutoff, dt));
+          const cutoff = this.minCutoff + this.beta * Math.abs(edValue);
+
+          return this.xFilter.filter(value, OneEuroFilter.alpha(cutoff, dt));
+        }
+
+        reset() {
+          this.lastTime = null;
+          this.xFilter.reset();
+          this.dxFilter.reset();
+        }
+      }
+
+      // =========================================================================
+      // Utility: 4! = 24 通りの全順列テーブル（フレーム間頂点ID維持用）
+      // =========================================================================
+      const PERMUTATIONS_4 = [
+        [0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 1, 3], [0, 2, 3, 1], [0, 3, 1, 2], [0, 3, 2, 1],
+        [1, 0, 2, 3], [1, 0, 3, 2], [1, 2, 0, 3], [1, 2, 3, 0], [1, 3, 0, 2], [1, 3, 2, 0],
+        [2, 0, 1, 3], [2, 0, 3, 1], [2, 1, 0, 3], [2, 1, 3, 0], [2, 3, 0, 1], [2, 3, 1, 0],
+        [3, 0, 1, 2], [3, 0, 2, 1], [3, 1, 0, 2], [3, 1, 2, 0], [3, 2, 0, 1], [3, 2, 1, 0]
+      ];
+
+      // =========================================================================
+      // Part 1: HandTrackingSystem クラス（解析・制御エンジン / 描画ロジック非依存）
+      // =========================================================================
+      class HandTrackingSystem {
+        constructor(options = {}) {
+          this.videoElement = options.videoElement;
+          this.onFrame = options.onFrame || (() => {});
+          this.onReady = options.onReady || (() => {});
+          this.onError = options.onError || (() => {});
+
+          // ステートマシン状態: 'IDLE' | 'PINCH_READY' | 'ACTIVE' | 'CLOSED'
+          this.state = 'IDLE';
+
+          // ビューポート・ビデオ座標変換パラメータ（ミラー＆cover対応）
+          this.viewport = {
+            width: window.innerWidth,
+            height: window.innerHeight,
+            videoWidth: 1280,
+            videoHeight: 720
+          };
+
+          // 4頂点 × (X, Y) = 8チャンネルの 1€ Filter
+          this.filters = Array.from({ length: 4 }, () => ({
+            x: new OneEuroFilter(1.2, 0.012, 1.0),
+            y: new OneEuroFilter(1.2, 0.012, 1.0)
+          }));
+
+          // 前フレームの状態（ID維持・ロスト予測補間用）
+          this.prevRawPoints = null;
+          this.prevQuadPoints = null;
+          this.velocities = Array.from({ length: 4 }, () => ({ x: 0, y: 0 }));
+          this.lostFrames = 0;
+          this.maxLostFrames = 3; // 1〜3フレームは予測補間、4フレーム以上で IDLE 復帰
+
+          // FPS 計測（指数移動平均）
+          this.lastFrameTimestamp = null;
+          this.fps = 0;
+
+          // カメラ向き: 'user'（インカメラ / ミラー有効） | 'environment'（背面カメラ / ミラー無効）
+          this.facingMode = options.facingMode === 'environment' ? 'environment' : 'user';
+          this.isMirrored = this.facingMode === 'user';
+
+          // MediaPipe インスタンス
+          this.hands = null;
+          this.camera = null;
+          this.hasReceivedFirstFrame = false;
+        }
+
+        /**
+         * インカメラ ('user') ⇔ 背面カメラ ('environment') を切り替え
+         */
+        async setFacingMode(mode) {
+          this.facingMode = mode === 'environment' ? 'environment' : 'user';
+          this.isMirrored = this.facingMode === 'user';
+
+          // 切替時の誤描画・チラつきを防ぐためトラッキング状態をリセット
+          this.state = 'IDLE';
+          this.lostFrames = 0;
+          this.prevRawPoints = null;
+          this.prevQuadPoints = null;
+          this._resetFilters();
+
+          await this.start();
+          return this.facingMode;
+        }
+
+        /**
+         * 表示領域サイズとカメラ解像度を同期（アスペクト比維持の座標変換用）
+         */
+        setViewport(width, height, videoWidth, videoHeight) {
+          this.viewport.width = Math.max(1, width);
+          this.viewport.height = Math.max(1, height);
+          if (videoWidth && videoHeight) {
+            this.viewport.videoWidth = videoWidth;
+            this.viewport.videoHeight = videoHeight;
+          }
+        }
+
+        /**
+         * MediaPipe Hands と Webカメラを初期化して起動
+         */
+        async start() {
+          this.stop();
+
+          try {
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+              const ctxErr = new Error(
+                window.isSecureContext
+                  ? 'このブラウザ環境ではカメラAPI（getUserMedia）が利用できません。'
+                  : '安全なコンテキスト（HTTPS または localhost）ではないためカメラAPIが無効です。'
+              );
+              ctxErr.name = 'MediaDevicesUnavailable';
+              throw ctxErr;
+            }
+
+            if (typeof Hands === 'undefined') {
+              const libErr = new Error('MediaPipe Hands ライブラリの読み込みに失敗しました。ネットワーク接続を確認してください。');
+              libErr.name = 'LibraryLoadError';
+              throw libErr;
+            }
+
+            // 1. Webカメラを取得（iPhone 背面/インカメラ切替対応＋段階的フォールバック）
+            let stream;
+            const preferredFacing = this.facingMode;
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                  facingMode: { ideal: preferredFacing },
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 }
+                },
+                audio: false
+              });
+            } catch (primaryErr) {
+              if (
+                primaryErr &&
+                (primaryErr.name === 'OverconstrainedError' ||
+                  primaryErr.name === 'ConstraintNotSatisfiedError' ||
+                  primaryErr.name === 'TypeError')
+              ) {
+                try {
+                  stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: preferredFacing },
+                    audio: false
+                  });
+                } catch {
+                  stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                }
+              } else {
+                throw primaryErr;
+              }
+            }
+
+            // 実際に割り当てられたカメラ向きからミラー有無を自動同期
+            const videoTrack = stream.getVideoTracks && stream.getVideoTracks()[0];
+            if (videoTrack && typeof videoTrack.getSettings === 'function') {
+              const settings = videoTrack.getSettings();
+              if (settings && settings.facingMode) {
+                this.facingMode = settings.facingMode === 'environment' ? 'environment' : 'user';
+              }
+            }
+            this.isMirrored = this.facingMode === 'user';
+
+            this.stream = stream;
+            this.videoElement.srcObject = stream;
+            this.videoElement.setAttribute('playsinline', '');
+            this.videoElement.setAttribute('webkit-playsinline', '');
+            this.videoElement.playsInline = true;
+            this.videoElement.muted = true;
+
+            await new Promise((resolve, reject) => {
+              if (this.videoElement.readyState >= 1) {
+                resolve();
+                return;
+              }
+              const onLoaded = () => {
+                this.videoElement.removeEventListener('loadedmetadata', onLoaded);
+                this.videoElement.removeEventListener('error', onErr);
+                resolve();
+              };
+              const onErr = (e) => {
+                this.videoElement.removeEventListener('loadedmetadata', onLoaded);
+                this.videoElement.removeEventListener('error', onErr);
+                reject(e);
+              };
+              this.videoElement.addEventListener('loadedmetadata', onLoaded);
+              this.videoElement.addEventListener('error', onErr);
+            });
+
+            await this.videoElement.play();
+
+            if (this.videoElement.videoWidth && this.videoElement.videoHeight) {
+              this.viewport.videoWidth = this.videoElement.videoWidth;
+              this.viewport.videoHeight = this.videoElement.videoHeight;
+            }
+
+            // 2. MediaPipe Hands 初期化
+            if (!this.hands) {
+              this.hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+              });
+
+              this.hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.7,
+                minTrackingConfidence: 0.7
+              });
+
+              this.hands.onResults((results) => this._handleResults(results));
+            }
+
+            // 3. フレーム送信ループ開始（推論の重複実行を防ぐガード付き）
+            this._running = true;
+            this._processingFrame = false;
+
+            const processLoop = async () => {
+              if (!this._running) return;
+              if (!this._processingFrame && this.videoElement.readyState >= 2) {
+                this._processingFrame = true;
+                try {
+                  if (this.videoElement.videoWidth && this.videoElement.videoHeight) {
+                    this.viewport.videoWidth = this.videoElement.videoWidth;
+                    this.viewport.videoHeight = this.videoElement.videoHeight;
+                  }
+                  await this.hands.send({ image: this.videoElement });
+                } catch (sendErr) {
+                  this._running = false;
+                  this.onError(sendErr);
+                  return;
+                } finally {
+                  this._processingFrame = false;
+                }
+              }
+              this._rafId = requestAnimationFrame(processLoop);
+            };
+
+            this._rafId = requestAnimationFrame(processLoop);
+          } catch (err) {
+            this.onError(err);
+          }
+        }
+
+        /**
+         * カメラストリームとフレームループを安全に停止（iOS Safari のカメラ切替に必須）
+         */
+        stop() {
+          this._running = false;
+          if (this._rafId) {
+            cancelAnimationFrame(this._rafId);
+            this._rafId = null;
+          }
+          if (this.stream) {
+            this.stream.getTracks().forEach((t) => t.stop());
+            this.stream = null;
+          }
+          if (this.videoElement && this.videoElement.srcObject) {
+            this.videoElement.srcObject = null;
+          }
+        }
+
+        /**
+         * 正規化カメラ座標 (0..1) → coverフィット済みスクリーン座標へ変換（インカメラ時のみミラー反転）
+         */
+        _normToCanvas(lm) {
+          const { width: cw, height: ch, videoWidth: vw, videoHeight: vh } = this.viewport;
+          const scale = Math.max(cw / vw, ch / vh);
+          const drawW = vw * scale;
+          const drawH = vh * scale;
+          const offsetX = (cw - drawW) * 0.5;
+          const offsetY = (ch - drawH) * 0.5;
+
+          const nx = this.isMirrored ? (1.0 - lm.x) : lm.x;
+          return {
+            x: offsetX + nx * drawW,
+            y: offsetY + lm.y * drawH
+          };
+        }
+
+        /**
+         * 指先オフセット補正：
+         * 親指(IP:3 → TIP:4)、人差し指(DIP:7 → TIP:8)の方向ベクトルを参照し、
+         * つまんだ際に隙間が出ないよう先端かつ指の腹（内側）方向へわずかに補正する。
+         */
+        _extractCorrectedFingertips(multiHandLandmarks) {
+          const points = [];
+          const bones = [];
+
+          for (let h = 0; h < 2; h++) {
+            const lm = multiHandLandmarks[h];
+            const thumbJoint = this._normToCanvas(lm[3]); // 親指 IP関節
+            const thumbTip = this._normToCanvas(lm[4]);   // 親指 先端
+            const indexJoint = this._normToCanvas(lm[7]); // 人差し指 DIP関節
+            const indexTip = this._normToCanvas(lm[8]);   // 人差し指 先端
+
+            const correctedThumb = this._applyPadOffset(thumbJoint, thumbTip, indexTip);
+            const correctedIndex = this._applyPadOffset(indexJoint, indexTip, thumbTip);
+
+            points.push(correctedThumb, correctedIndex);
+            bones.push(
+              { joint: thumbJoint, tip: thumbTip, corrected: correctedThumb },
+              { joint: indexJoint, tip: indexTip, corrected: correctedIndex }
+            );
+          }
+
+          return { points, bones };
+        }
+
+        /**
+         * 関節→先端ベクトルと対向指の方向から、指の腹（内側）方向へのオフセットを算出
+         */
+        _applyPadOffset(joint, tip, opposingTip) {
+          const bx = tip.x - joint.x;
+          const by = tip.y - joint.y;
+          const boneLen = Math.hypot(bx, by);
+          if (boneLen < 1e-4) {
+            return { x: tip.x, y: tip.y };
+          }
+
+          // 骨の単位方向ベクトル
+          const ux = bx / boneLen;
+          const uy = by / boneLen;
+
+          // 対向指（親指⇔人差し指）へ向かうベクトル
+          const toOppX = opposingTip.x - tip.x;
+          const toOppY = opposingTip.y - tip.y;
+
+          // 骨ベクトルに直交する2つの法線のうち、対向指（指の腹）側を選択
+          let nx = -uy;
+          let ny = ux;
+          if (nx * toOppX + ny * toOppY < 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+
+          // 先端方向へわずかに延長 (+0.12) ＋ 指の腹（内側）方向へオフセット (+0.20)
+          const axialFactor = 0.12;
+          const inwardFactor = 0.20;
+
+          return {
+            x: tip.x + bx * axialFactor + nx * (boneLen * inwardFactor),
+            y: tip.y + by * axialFactor + ny * (boneLen * inwardFactor)
+          };
+        }
+
+        /**
+         * 4点を重心基準で時計回り（左上→右上→右下→左下）にソートして確定
+         */
+        _sortClockwiseTopLeftFirst(pts) {
+          const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25;
+          const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25;
+
+          // Canvas 座標系 (+x右, +y下) では atan2(y - cy, x - cx) 昇順が時計回り
+          const sorted = pts.slice().sort((a, b) => {
+            return Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx);
+          });
+
+          // (x + y) が最小の頂点を左上 (p0) として循環シフト
+          let tlIndex = 0;
+          let minSum = Infinity;
+          for (let i = 0; i < 4; i++) {
+            const sum = sorted[i].x + sorted[i].y;
+            if (sum < minSum) {
+              minSum = sum;
+              tlIndex = i;
+            }
+          }
+
+          return [
+            sorted[tlIndex],
+            sorted[(tlIndex + 1) % 4],
+            sorted[(tlIndex + 2) % 4],
+            sorted[(tlIndex + 3) % 4]
+          ];
+        }
+
+        /**
+         * 前フレームの4頂点とのユークリッド距離の総和が最小になる組み合わせを
+         * 4! = 24 通りの全探索で決定（MediaPipe の左右入れ替わりによる反転を防止）
+         */
+        _matchToPreviousOrder(newPts, prevPts) {
+          let bestPerm = PERMUTATIONS_4[0];
+          let minTotalDist = Infinity;
+
+          for (let p = 0; p < PERMUTATIONS_4.length; p++) {
+            const perm = PERMUTATIONS_4[p];
+            let distSum = 0;
+            for (let i = 0; i < 4; i++) {
+              const cand = newPts[perm[i]];
+              const prev = prevPts[i];
+              distSum += Math.hypot(cand.x - prev.x, cand.y - prev.y);
+            }
+            if (distSum < minTotalDist) {
+              minTotalDist = distSum;
+              bestPerm = perm;
+            }
+          }
+
+          return [
+            newPts[bestPerm[0]],
+            newPts[bestPerm[1]],
+            newPts[bestPerm[2]],
+            newPts[bestPerm[3]]
+          ];
+        }
+
+        /**
+         * 4点間の最大距離（直径）を算出
+         */
+        _computeMaxPairwiseDistance(pts) {
+          let maxDist = 0;
+          for (let i = 0; i < 4; i++) {
+            for (let j = i + 1; j < 4; j++) {
+              const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+              if (d > maxDist) maxDist = d;
+            }
+          }
+          return maxDist;
+        }
+
+        /**
+         * Shoelace 公式による四角形の面積
+         */
+        _computeQuadArea(pts) {
+          let sum = 0;
+          for (let i = 0; i < 4; i++) {
+            const curr = pts[i];
+            const next = pts[(i + 1) % 4];
+            sum += curr.x * next.y - next.x * curr.y;
+          }
+          return Math.abs(sum) * 0.5;
+        }
+
+        /**
+         * 上辺ベクトル (p0 -> p1) の傾き（ラジアン）
+         */
+        _computeTopEdgeAngle(pts) {
+          return Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+        }
+
+        /**
+         * 8チャンネルの 1€ Filter をリセット
+         */
+        _resetFilters() {
+          for (let i = 0; i < 4; i++) {
+            this.filters[i].x.reset();
+            this.filters[i].y.reset();
+            this.velocities[i].x = 0;
+            this.velocities[i].y = 0;
+          }
+        }
+
+        /**
+         * 4頂点に 1€ Filter を適用
+         */
+        _applyOneEuroFilter(pts, nowSec) {
+          return pts.map((pt, i) => ({
+            x: this.filters[i].x.filter(pt.x, nowSec),
+            y: this.filters[i].y.filter(pt.y, nowSec)
+          }));
+        }
+
+        /**
+         * 画面解像度に依存しない動的閾値を算出
+         */
+        _getThresholds() {
+          const refSize = Math.min(this.viewport.width, this.viewport.height);
+          const refArea = refSize * refSize;
+          return {
+            pinchEnterDist: refSize * 0.17,   // 4点がこの距離以内に集まると PINCH_READY
+            pinchCancelDist: refSize * 0.42,  // PINCH_READY 中に面積が出ないまま離れすぎたら IDLE
+            expandArea: refArea * 0.011,      // PINCH_READY → ACTIVE 展開面積閾値
+            shrinkArea: refArea * 0.0055,     // ACTIVE → CLOSED 縮小面積閾値（ヒステリシス付）
+            closeReleaseDist: refSize * 0.19  // CLOSED → IDLE 解放距離閾値
+          };
+        }
+
+        /**
+         * MediaPipe 推論結果のフレーム処理メインループ
+         */
+        _handleResults(results) {
+          const nowMs = performance.now();
+          const nowSec = nowMs * 0.001;
+
+          // FPS 更新
+          if (this.lastFrameTimestamp !== null) {
+            const dtMs = nowMs - this.lastFrameTimestamp;
+            if (dtMs > 0) {
+              const instFps = 1000 / dtMs;
+              this.fps = this.fps === 0 ? instFps : this.fps * 0.85 + instFps * 0.15;
+            }
+          }
+          this.lastFrameTimestamp = nowMs;
+
+          if (!this.hasReceivedFirstFrame) {
+            this.hasReceivedFirstFrame = true;
+            this.onReady();
+          }
+
+          const landmarksList = results.multiHandLandmarks || [];
+          const hasTwoHands = landmarksList.length >= 2;
+          const th = this._getThresholds();
+
+          let rawPoints = null;
+          let quadPoints = null;
+          let debugBones = [];
+          let area = 0;
+          let angle = 0;
+
+          if (!hasTwoHands) {
+            // ---------------------------------------------------------------
+            // ロスト耐性（ACTIVE 中は 1〜3 フレーム間、直前速度で線形予測補間）
+            // ---------------------------------------------------------------
+            if (this.state === 'ACTIVE' && this.prevQuadPoints && this.lostFrames < this.maxLostFrames) {
+              this.lostFrames++;
+              const damping = Math.pow(0.75, this.lostFrames);
+
+              const predictedRaw = this.prevRawPoints.map((pt, i) => ({
+                x: pt.x + this.velocities[i].x * damping,
+                y: pt.y + this.velocities[i].y * damping
+              }));
+
+              const predictedFiltered = this._applyOneEuroFilter(predictedRaw, nowSec);
+              this.prevRawPoints = predictedRaw;
+              this.prevQuadPoints = predictedFiltered;
+
+              rawPoints = predictedRaw;
+              quadPoints = predictedFiltered;
+              area = this._computeQuadArea(quadPoints);
+              angle = this._computeTopEdgeAngle(quadPoints);
+            } else {
+              // 4フレーム以上途切れた、または ACTIVE 以外 → IDLE リセット
+              this.state = 'IDLE';
+              this.lostFrames = 0;
+              this.prevRawPoints = null;
+              this.prevQuadPoints = null;
+              this._resetFilters();
+            }
+          } else {
+            // 両手検出成功
+            this.lostFrames = 0;
+            const extracted = this._extractCorrectedFingertips(landmarksList);
+            const detectedPts = extracted.points;
+            debugBones = extracted.bones;
+
+            const maxDist = this._computeMaxPairwiseDistance(detectedPts);
+
+            switch (this.state) {
+              case 'IDLE': {
+                const ordered = this._sortClockwiseTopLeftFirst(detectedPts);
+                rawPoints = ordered;
+                area = this._computeQuadArea(ordered);
+
+                if (maxDist <= th.pinchEnterDist) {
+                  this.state = 'PINCH_READY';
+                  this.prevRawPoints = ordered;
+                }
+                break;
+              }
+
+              case 'PINCH_READY': {
+                const ordered = this._sortClockwiseTopLeftFirst(detectedPts);
+                rawPoints = ordered;
+                area = this._computeQuadArea(ordered);
+
+                if (area >= th.expandArea) {
+                  // PINCH_READY → ACTIVE：頂点順序を時計回り（左上起点）で確定＆フィルタ初期化
+                  this.state = 'ACTIVE';
+                  this._resetFilters();
+                  quadPoints = this._applyOneEuroFilter(ordered, nowSec);
+                  this.prevRawPoints = ordered;
+                  this.prevQuadPoints = quadPoints;
+                  area = this._computeQuadArea(quadPoints);
+                  angle = this._computeTopEdgeAngle(quadPoints);
+                } else if (maxDist >= th.pinchCancelDist) {
+                  // 面積を作らずに指を大きく離した場合は IDLE へ戻す
+                  this.state = 'IDLE';
+                  this.prevRawPoints = null;
+                } else {
+                  this.prevRawPoints = ordered;
+                }
+                break;
+              }
+
+              case 'ACTIVE': {
+                // 4! = 24 通りの全探索で前フレームからの頂点ID連続性を維持
+                const matched = this.prevRawPoints
+                  ? this._matchToPreviousOrder(detectedPts, this.prevRawPoints)
+                  : this._sortClockwiseTopLeftFirst(detectedPts);
+
+                // ロスト予測補間用の速度ベクトルを更新
+                if (this.prevRawPoints) {
+                  for (let i = 0; i < 4; i++) {
+                    const vx = matched[i].x - this.prevRawPoints[i].x;
+                    const vy = matched[i].y - this.prevRawPoints[i].y;
+                    this.velocities[i].x = this.velocities[i].x * 0.4 + vx * 0.6;
+                    this.velocities[i].y = this.velocities[i].y * 0.4 + vy * 0.6;
+                  }
+                }
+
+                const filtered = this._applyOneEuroFilter(matched, nowSec);
+                const currentArea = this._computeQuadArea(filtered);
+
+                if (currentArea < th.shrinkArea) {
+                  // ACTIVE → CLOSED：指を閉じて縮小閾値を下回った
+                  this.state = 'CLOSED';
+                  this.prevRawPoints = matched;
+                  this.prevQuadPoints = null;
+                  this._resetFilters();
+                  rawPoints = matched;
+                  quadPoints = null;
+                  area = currentArea;
+                } else {
+                  this.prevRawPoints = matched;
+                  this.prevQuadPoints = filtered;
+                  rawPoints = matched;
+                  quadPoints = filtered;
+                  area = currentArea;
+                  angle = this._computeTopEdgeAngle(filtered);
+                }
+                break;
+              }
+
+              case 'CLOSED': {
+                const ordered = this._sortClockwiseTopLeftFirst(detectedPts);
+                rawPoints = ordered;
+                area = this._computeQuadArea(ordered);
+
+                // CLOSED から指を離した場合は ACTIVE へ戻らず IDLE にリセット
+                if (maxDist >= th.closeReleaseDist) {
+                  this.state = 'IDLE';
+                  this.prevRawPoints = null;
+                  this.prevQuadPoints = null;
+                  this._resetFilters();
+                }
+                break;
+              }
+            }
+          }
+
+          // 仕様に準拠した構造化フレームデータを出力
+          this.onFrame({
+            state: this.state,
+            quadPoints: quadPoints,
+            rawPoints: rawPoints,
+            area: area,
+            angle: angle,
+            fps: this.fps,
+            // 描画・デバッグ用の補助データ
+            isMirrored: this.isMirrored,
+            facingMode: this.facingMode,
+            debugBones: debugBones,
+            thresholds: th,
+            lostFrames: this.lostFrames
+          });
+        }
+      }
+
+      // =========================================================================
+      // Part 2: ARCanvasRenderer クラス（描画・UIエンジン）
+      // =========================================================================
+      class ARCanvasRenderer {
+        constructor(canvas, videoElement) {
+          this.canvas = canvas;
+          this.ctx = canvas.getContext('2d', { alpha: false });
+          this.video = videoElement;
+
+          // 描画モード: 'window'（モードA: 窓モード） | 'transform'（モードB: 追従変形モード）
+          this.mode = 'window';
+          this.debugEnabled = false; // デフォルトは OFF
+
+          // 合成対象画像（初期値はオフスクリーンCanvasで生成したプロシージャルアート）
+          this.overlayImage = this._createDefaultArtwork(1600, 900);
+
+          // 視覚演出用の滑らかなフェード状態
+          this.displayAlpha = 0;
+          this.lastActiveQuad = null;
+          this.pulsePhase = 0;
+
+          // 解像度・HiDPI対応
+          this.width = window.innerWidth;
+          this.height = window.innerHeight;
+          this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+          this.resize();
+        }
+
+        resize() {
+          this.width = window.innerWidth;
+          this.height = window.innerHeight;
+          this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+          this.canvas.width = Math.round(this.width * this.dpr);
+          this.canvas.height = Math.round(this.height * this.dpr);
+          this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        }
+
+        setMode(mode) {
+          this.mode = mode === 'transform' ? 'transform' : 'window';
+        }
+
+        setDebug(enabled) {
+          this.debugEnabled = Boolean(enabled);
+        }
+
+        setImage(img) {
+          this.overlayImage = img;
+        }
+
+        /**
+         * 外部URL依存なし：夜景・オーロラ・ネオン幾何学の美しいデフォルト画像を生成
+         */
+        _createDefaultArtwork(w, h) {
+          const off = document.createElement('canvas');
+          off.width = w;
+          off.height = h;
+          const ctx = off.getContext('2d');
+
+          // 1. 深い夜空のベースグラデーション
+          const bg = ctx.createLinearGradient(0, 0, 0, h);
+          bg.addColorStop(0, '#040714');
+          bg.addColorStop(0.45, '#0b1433');
+          bg.addColorStop(0.78, '#1a1040');
+          bg.addColorStop(1, '#080b18');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, w, h);
+
+          // 2. オーロラの発光リボン（screen 合成）
+          ctx.save();
+          ctx.globalCompositeOperation = 'screen';
+
+          const ribbons = [
+            { y: h * 0.28, amp: 95, c1: 'rgba(16, 185, 129, 0.55)', c2: 'rgba(56, 189, 248, 0.0)' },
+            { y: h * 0.38, amp: 120, c1: 'rgba(56, 189, 248, 0.50)', c2: 'rgba(139, 92, 246, 0.0)' },
+            { y: h * 0.48, amp: 85, c1: 'rgba(217, 70, 239, 0.42)', c2: 'rgba(244, 63, 94, 0.0)' }
+          ];
+
+          ribbons.forEach((r, idx) => {
+            const grad = ctx.createLinearGradient(0, r.y - 160, 0, r.y + 180);
+            grad.addColorStop(0, 'rgba(0,0,0,0)');
+            grad.addColorStop(0.45, r.c1);
+            grad.addColorStop(1, r.c2);
+
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.moveTo(0, h);
+            for (let x = 0; x <= w; x += 24) {
+              const t = x / w;
+              const y = r.y
+                + Math.sin(t * Math.PI * 2.4 + idx * 1.4) * r.amp
+                + Math.cos(t * Math.PI * 5.2 - idx) * (r.amp * 0.35);
+              ctx.lineTo(x, y);
+            }
+            ctx.lineTo(w, h);
+            ctx.closePath();
+            ctx.fill();
+          });
+
+          // 中心のネオン・ポータル後光
+          const glow = ctx.createRadialGradient(w * 0.5, h * 0.46, 20, w * 0.5, h * 0.46, w * 0.42);
+          glow.addColorStop(0, 'rgba(56, 189, 248, 0.45)');
+          glow.addColorStop(0.4, 'rgba(168, 85, 247, 0.22)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, w, h);
+          ctx.restore();
+
+          // 3. 星空（決定論的疑似乱数で常に美しく配置）
+          let seed = 4219;
+          const rand = () => {
+            seed = (seed * 16807) % 2147483647;
+            return (seed - 1) / 2147483646;
+          };
+
+          for (let i = 0; i < 240; i++) {
+            const sx = rand() * w;
+            const sy = rand() * h * 0.72;
+            const sr = 0.6 + rand() * 2.1;
+            const alpha = 0.35 + rand() * 0.65;
+            ctx.fillStyle = `rgba(226, 242, 255, ${alpha.toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // 4. 幾何学的なネオン・リングと遠近グリッド
+          ctx.save();
+          ctx.translate(w * 0.5, h * 0.46);
+          ctx.strokeStyle = 'rgba(125, 211, 252, 0.42)';
+          ctx.lineWidth = 2;
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 18;
+
+          [110, 185, 270].forEach((radius, idx) => {
+            ctx.beginPath();
+            ctx.arc(0, 0, radius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // 正六角形のアクセント
+            if (idx === 1) {
+              ctx.strokeStyle = 'rgba(232, 121, 249, 0.48)';
+              ctx.shadowColor = '#e879f9';
+              ctx.beginPath();
+              for (let k = 0; k < 6; k++) {
+                const a = (k * Math.PI) / 3 - Math.PI / 6;
+                const px = Math.cos(a) * radius;
+                const py = Math.sin(a) * radius;
+                if (k === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+              }
+              ctx.closePath();
+              ctx.stroke();
+              ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+              ctx.shadowColor = '#38bdf8';
+            }
+          });
+          ctx.restore();
+
+          // 5. 地平線のサイバー・パースペクティブグリッド
+          const horizonY = h * 0.72;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+          ctx.lineWidth = 1.5;
+
+          // 横線（手前ほど間隔が広がる）
+          for (let i = 0; i <= 10; i++) {
+            const p = Math.pow(i / 10, 2.1);
+            const y = horizonY + p * (h - horizonY);
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+            ctx.stroke();
+          }
+
+          // 放射線
+          for (let i = -10; i <= 10; i++) {
+            ctx.beginPath();
+            ctx.moveTo(w * 0.5 + i * 55, horizonY);
+            ctx.lineTo(w * 0.5 + i * 260, h);
+            ctx.stroke();
+          }
+
+          // 山並みのシルエット
+          ctx.fillStyle = '#070b1a';
+          ctx.beginPath();
+          ctx.moveTo(0, horizonY);
+          const peaks = [0, 0.12, 0.24, 0.37, 0.52, 0.66, 0.81, 0.93, 1.0];
+          const heights = [0, 58, 25, 86, 40, 94, 34, 64, 0];
+          peaks.forEach((px, idx) => {
+            ctx.lineTo(px * w, horizonY - heights[idx]);
+          });
+          ctx.lineTo(w, horizonY);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          return off;
+        }
+
+        /**
+         * object-fit: cover 相当でソース（映像・画像）を画面いっぱいに描画
+         */
+        _drawCover(source, mirror = false) {
+          const sw = source.videoWidth || source.naturalWidth || source.width;
+          const sh = source.videoHeight || source.naturalHeight || source.height;
+          if (!sw || !sh) return;
+
+          const scale = Math.max(this.width / sw, this.height / sh);
+          const drawW = sw * scale;
+          const drawH = sh * scale;
+          const offsetX = (this.width - drawW) * 0.5;
+          const offsetY = (this.height - drawH) * 0.5;
+
+          this.ctx.save();
+          if (mirror) {
+            this.ctx.translate(this.width, 0);
+            this.ctx.scale(-1, 1);
+          }
+          this.ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
+          this.ctx.restore();
+        }
+
+        /**
+         * モードA：窓モード（クリッピングマスク / 背景固定フィット）
+         */
+        _drawWindowMode(quad, alpha) {
+          const ctx = this.ctx;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          ctx.moveTo(quad[0].x, quad[0].y);
+          ctx.lineTo(quad[1].x, quad[1].y);
+          ctx.lineTo(quad[2].x, quad[2].y);
+          ctx.lineTo(quad[3].x, quad[3].y);
+          ctx.closePath();
+          ctx.clip();
+
+          this._drawCover(this.overlayImage, false);
+          ctx.restore();
+        }
+
+        /**
+         * モードB：追従変形モード（2三角形メッシュ分割によるアフィンテクスチャマッピング）
+         * 4頂点の動き・拡大縮小・傾きに完全追従して画像を変形描画する
+         */
+        _drawTransformMode(quad, alpha) {
+          const img = this.overlayImage;
+          const iw = img.naturalWidth || img.width;
+          const ih = img.naturalHeight || img.height;
+          if (!iw || !ih) return;
+
+          const ctx = this.ctx;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+
+          // 四角形を2つの三角形に分割: (p0, p1, p2) と (p0, p2, p3)
+          this._drawTexturedTriangle(
+            ctx, img,
+            quad[0].x, quad[0].y, quad[1].x, quad[1].y, quad[2].x, quad[2].y,
+            0, 0, iw, 0, iw, ih
+          );
+          this._drawTexturedTriangle(
+            ctx, img,
+            quad[0].x, quad[0].y, quad[2].x, quad[2].y, quad[3].x, quad[3].y,
+            0, 0, iw, ih, 0, ih
+          );
+
+          ctx.restore();
+        }
+
+        /**
+         * 1枚の三角形をソースUV座標からスクリーン座標へアフィン変換して描画
+         */
+        _drawTexturedTriangle(ctx, img, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, u2, v2) {
+          // 対角線のわずかな隙間を防ぐため、重心から外側へ 0.6px だけクリップ領域を拡張
+          const cx = (x0 + x1 + x2) / 3;
+          const cy = (y0 + y1 + y2) / 3;
+          const expand = (x, y) => {
+            const dx = x - cx;
+            const dy = y - cy;
+            const len = Math.hypot(dx, dy) || 1;
+            return [x + (dx / len) * 0.6, y + (dy / len) * 0.6];
+          };
+          const [ex0, ey0] = expand(x0, y0);
+          const [ex1, ey1] = expand(x1, y1);
+          const [ex2, ey2] = expand(x2, y2);
+
+          // ソースUV空間 → デスティネーション空間の2Dアフィン変換行列を解く
+          const du1 = u1 - u0;
+          const dv1 = v1 - v0;
+          const du2 = u2 - u0;
+          const dv2 = v2 - v0;
+          const det = du1 * dv2 - du2 * dv1;
+          if (Math.abs(det) < 1e-6) return;
+
+          const dx1 = x1 - x0;
+          const dy1 = y1 - y0;
+          const dx2 = x2 - x0;
+          const dy2 = y2 - y0;
+
+          const a = (dx1 * dv2 - dx2 * dv1) / det;
+          const b = (dy1 * dv2 - dy2 * dv1) / det;
+          const c = (du1 * dx2 - du2 * dx1) / det;
+          const d = (du1 * dy2 - du2 * dy1) / det;
+          const e = x0 - a * u0 - c * v0;
+          const f = y0 - b * u0 - d * v0;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(ex0, ey0);
+          ctx.lineTo(ex1, ey1);
+          ctx.lineTo(ex2, ey2);
+          ctx.closePath();
+          ctx.clip();
+
+          ctx.transform(a, b, c, d, e, f);
+          ctx.drawImage(img, 0, 0);
+          ctx.restore();
+        }
+
+        /**
+         * 四角形境界の繊細なネオングロー演出
+         */
+        _drawQuadGlow(quad, alpha) {
+          const ctx = this.ctx;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+
+          // 外側の柔らかな発光
+          ctx.shadowColor = 'rgba(56, 189, 248, 0.85)';
+          ctx.shadowBlur = 18;
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
+          ctx.lineWidth = 2.2;
+
+          ctx.beginPath();
+          ctx.moveTo(quad[0].x, quad[0].y);
+          ctx.lineTo(quad[1].x, quad[1].y);
+          ctx.lineTo(quad[2].x, quad[2].y);
+          ctx.lineTo(quad[3].x, quad[3].y);
+          ctx.closePath();
+          ctx.stroke();
+
+          // 内側のシャープなハイライト
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+
+          // 4頂点の繊細な光のアクセント
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.92)';
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 10;
+          for (let i = 0; i < 4; i++) {
+            ctx.beginPath();
+            ctx.arc(quad[i].x, quad[i].y, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.restore();
+        }
+
+        /**
+         * PINCH_READY 中のさりげないスタンバイリング演出
+         */
+        _drawPinchReadyHint(rawPoints) {
+          if (!rawPoints || rawPoints.length !== 4) return;
+          const cx = (rawPoints[0].x + rawPoints[1].x + rawPoints[2].x + rawPoints[3].x) * 0.25;
+          const cy = (rawPoints[0].y + rawPoints[1].y + rawPoints[2].y + rawPoints[3].y) * 0.25;
+
+          this.pulsePhase += 0.12;
+          const radius = 22 + Math.sin(this.pulsePhase) * 4;
+
+          const ctx = this.ctx;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+          ctx.lineWidth = 2;
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 14;
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
+          ctx.beginPath();
+          ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        /**
+         * デバッグオーバーレイ描画（デバッグON時のみ表示）
+         */
+        _drawDebugOverlay(frameData) {
+          const ctx = this.ctx;
+          const { state, quadPoints, rawPoints, area, angle, fps, debugBones, lostFrames } = frameData;
+
+          ctx.save();
+
+          // 1. 4点の関節ボーン（IP/DIP関節 → 先端 → オフセット補正点）
+          if (debugBones && debugBones.length > 0) {
+            for (const b of debugBones) {
+              // 関節 → 指先（シアン）
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(b.joint.x, b.joint.y);
+              ctx.lineTo(b.tip.x, b.tip.y);
+              ctx.stroke();
+
+              // 指先 → 補正後頂点（黄色ベクトル）
+              ctx.strokeStyle = 'rgba(250, 204, 21, 0.95)';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(b.tip.x, b.tip.y);
+              ctx.lineTo(b.corrected.x, b.corrected.y);
+              ctx.stroke();
+
+              // 関節点
+              ctx.fillStyle = '#38bdf8';
+              ctx.beginPath();
+              ctx.arc(b.joint.x, b.joint.y, 3.5, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          // 2. フィルター前（赤点）とフィルター後（緑点）および差分ライン
+          if (rawPoints && quadPoints) {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+            ctx.lineWidth = 1.5;
+            for (let i = 0; i < 4; i++) {
+              ctx.beginPath();
+              ctx.moveTo(rawPoints[i].x, rawPoints[i].y);
+              ctx.lineTo(quadPoints[i].x, quadPoints[i].y);
+              ctx.stroke();
+            }
+          }
+
+          if (rawPoints) {
+            ctx.fillStyle = '#ef4444';
+            for (let i = 0; i < rawPoints.length; i++) {
+              ctx.beginPath();
+              ctx.arc(rawPoints[i].x, rawPoints[i].y, 5, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          if (quadPoints) {
+            ctx.fillStyle = '#22c55e';
+            ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+            for (let i = 0; i < quadPoints.length; i++) {
+              const pt = quadPoints[i];
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, 5.5, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.fillStyle = '#ffffff';
+              ctx.fillText(`p${i}`, pt.x + 9, pt.y - 6);
+              ctx.fillStyle = '#22c55e';
+            }
+          }
+
+          // 3. 左上ステータス HUD パネル（色分けステートバッジ + FPS + メトリクス）
+          const badgeColors = {
+            IDLE:        { bg: 'rgba(100, 116, 139, 0.85)', text: '#f8fafc' },
+            PINCH_READY: { bg: 'rgba(245, 158, 11, 0.90)',  text: '#0f172a' },
+            ACTIVE:      { bg: 'rgba(16, 185, 129, 0.90)',  text: '#022c22' },
+            CLOSED:      { bg: 'rgba(244, 63, 94, 0.90)',   text: '#fff1f2' }
+          };
+          const bc = badgeColors[state] || badgeColors.IDLE;
+
+          const padX = 18;
+          const padY = 18;
+          const boxW = 248;
+          const boxH = 128;
+
+          // 半透明背景カード
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(padX, padY, boxW, boxH, 12);
+          ctx.fill();
+          ctx.stroke();
+
+          // ステートバッジ
+          ctx.fillStyle = bc.bg;
+          ctx.beginPath();
+          ctx.roundRect(padX + 12, padY + 12, 116, 24, 999);
+          ctx.fill();
+
+          ctx.fillStyle = bc.text;
+          ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(state, padX + 12 + 58, padY + 24);
+
+          // FPS 表示
+          ctx.fillStyle = '#e2e8f0';
+          ctx.textAlign = 'right';
+          ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillText(`${fps.toFixed(1)} FPS`, padX + boxW - 14, padY + 24);
+
+          // 詳細メトリクス
+          ctx.textAlign = 'left';
+          ctx.font = '500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.fillStyle = '#cbd5e1';
+          const deg = (angle * 180 / Math.PI).toFixed(1);
+          ctx.fillText(`AREA  : ${Math.round(area).toLocaleString()} px²`, padX + 14, padY + 56);
+          ctx.fillText(`ANGLE : ${deg}°   LOST: ${lostFrames}/3`, padX + 14, padY + 75);
+
+          // 凡例（赤=RAW / 緑=FILTERED / 黄=OFFSET）
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath(); ctx.arc(padX + 19, padY + 104, 4, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('RAW', padX + 28, padY + 105);
+
+          ctx.fillStyle = '#22c55e';
+          ctx.beginPath(); ctx.arc(padX + 76, padY + 104, 4, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('1€ FILTER', padX + 85, padY + 105);
+
+          ctx.fillStyle = '#facc15';
+          ctx.beginPath(); ctx.arc(padX + 172, padY + 104, 4, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('OFFSET', padX + 181, padY + 105);
+
+          ctx.restore();
+        }
+
+        /**
+         * 1フレーム分の全体描画
+         */
+        render(frameData) {
+          const ctx = this.ctx;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+
+          // 1. カメラ映像を cover 表示（インカメラ時はミラー反転、背面カメラ時は通常表示）
+          ctx.fillStyle = '#07090f';
+          ctx.fillRect(0, 0, this.width, this.height);
+          if (this.video.readyState >= 2) {
+            const shouldMirror = frameData.isMirrored !== undefined ? frameData.isMirrored : true;
+            this._drawCover(this.video, shouldMirror);
+          }
+
+          // 2. 面積に応じた目標アルファ値を計算し、滑らかにフェード補間
+          const isActive = frameData.state === 'ACTIVE' && frameData.quadPoints;
+          let targetAlpha = 0;
+
+          if (isActive) {
+            this.lastActiveQuad = frameData.quadPoints;
+            const minA = frameData.thresholds ? frameData.thresholds.shrinkArea : 1000;
+            const fullA = frameData.thresholds ? frameData.thresholds.expandArea * 2.4 : 15000;
+            const norm = (frameData.area - minA) / Math.max(1, fullA - minA);
+            targetAlpha = Math.max(0.25, Math.min(1.0, norm));
+          }
+
+          // スムーズなフェードイン / フェードアウト
+          const fadeSpeed = targetAlpha > this.displayAlpha ? 0.28 : 0.22;
+          this.displayAlpha += (targetAlpha - this.displayAlpha) * fadeSpeed;
+          if (this.displayAlpha < 0.01) {
+            this.displayAlpha = 0;
+          }
+
+          // 3. 画像合成＆境界グロー描画
+          const activeQuad = isActive ? frameData.quadPoints : this.lastActiveQuad;
+          if (this.displayAlpha > 0.01 && activeQuad) {
+            if (this.mode === 'window') {
+              this._drawWindowMode(activeQuad, this.displayAlpha);
+            } else {
+              this._drawTransformMode(activeQuad, this.displayAlpha);
+            }
+            this._drawQuadGlow(activeQuad, this.displayAlpha);
+          }
+
+          // 4. PINCH_READY 中のスタンバイヒント表示
+          if (frameData.state === 'PINCH_READY' && frameData.rawPoints) {
+            this._drawPinchReadyHint(frameData.rawPoints);
+          }
+
+          // 5. デバッグオーバーレイ（ON時のみ）
+          if (this.debugEnabled) {
+            this._drawDebugOverlay(frameData);
+          }
+        }
+      }
+
+      // =========================================================================
+      // Bootstrap: UI イベント結線とアプリケーション起動
+      // =========================================================================
+      const videoEl = document.getElementById('webcam');
+      const canvasEl = document.getElementById('ar-canvas');
+      const statusOverlay = document.getElementById('status-overlay');
+      const statusSpinner = document.getElementById('status-spinner');
+      const statusTitle = document.getElementById('status-title');
+      const statusDesc = document.getElementById('status-desc');
+      const statusDetail = document.getElementById('status-detail');
+      const statusActions = document.getElementById('status-actions');
+      const retryBtn = document.getElementById('retry-btn');
+      const openTabBtn = document.getElementById('open-tab-btn');
+      const imageInput = document.getElementById('image-input');
+      const modeToggle = document.getElementById('mode-toggle');
+      const modeLabel = document.getElementById('mode-label');
+      const debugToggle = document.getElementById('debug-toggle');
+      const debugLabel = document.getElementById('debug-label');
+      const toastEl = document.getElementById('toast');
+
+      const isInIframe = (() => {
+        try {
+          return window.self !== window.top;
+        } catch {
+          return true;
+        }
+      })();
+
+      if (isInIframe) {
+        openTabBtn.href = window.location.href;
+        openTabBtn.style.display = 'inline-flex';
+      }
+
+      let toastTimer = null;
+      function showToast(message) {
+        toastEl.textContent = message;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      }
+
+      const renderer = new ARCanvasRenderer(canvasEl, videoEl);
+
+      const tracker = new HandTrackingSystem({
+        videoElement: videoEl,
+        onReady: () => {
+          statusOverlay.classList.add('hidden');
+          showToast('準備完了：両手の親指と人差し指をつまんで広げてみてください');
+        },
+        onError: (err) => {
+          statusSpinner.style.display = 'none';
+          statusActions.style.display = 'flex';
+          statusDetail.style.display = 'block';
+
+          const errName = (err && err.name) || 'Error';
+          const errMsg = (err && err.message) || String(err || '不明なエラー');
+          statusDetail.textContent = `${errName}: ${errMsg} (secureContext=${window.isSecureContext}, iframe=${isInIframe})`;
+
+          if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+            statusTitle.textContent = 'カメラへのアクセスが拒否されました';
+            statusDesc.innerHTML = isInIframe
+              ? '埋め込みプレビュー内ではカメラ権限がブロックされている可能性があります。<br>「新しいタブで開く」から直接ブラウザタブで開くか、ブラウザのカメラ許可設定を確認してください。'
+              : 'ブラウザのアドレスバー付近のカメラアイコンからアクセスを許可し、「カメラを再試行」を押してください。';
+          } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+            statusTitle.textContent = 'Webカメラが見つかりません';
+            statusDesc.textContent = 'カメラが接続されているか確認し、「カメラを再試行」を押してください。';
+          } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+            statusTitle.textContent = 'カメラが他のアプリで使用中です';
+            statusDesc.textContent = 'Zoom・Meet・他のブラウザタブなどでカメラを使用している場合は閉じてから再試行してください。';
+          } else {
+            statusTitle.textContent = 'カメラの起動に失敗しました';
+            statusDesc.textContent = 'ブラウザの権限設定またはネットワーク接続を確認し、「カメラを再試行」を押してください。';
+          }
+
+          console.error('[HandTrackingSystem Error]', err);
+        },
+        onFrame: (frameData) => {
+          renderer.render(frameData);
+        }
+      });
+
+      retryBtn.addEventListener('click', () => {
+        statusOverlay.classList.remove('hidden');
+        statusSpinner.style.display = 'block';
+        statusActions.style.display = 'none';
+        statusDetail.style.display = 'none';
+        statusTitle.textContent = 'カメラとハンドトラッキングを起動中...';
+        statusDesc.innerHTML = 'カメラへのアクセスを許可してください。<br>両手の親指と人差し指を一度つまんでから広げると画像が現れます。';
+        tracker.start();
+      });
+
+      // リサイズ＆iPhone画面回転同期
+      function handleResize() {
+        renderer.resize();
+        tracker.setViewport(window.innerWidth, window.innerHeight);
+      }
+      window.addEventListener('resize', handleResize);
+      window.addEventListener('orientationchange', () => setTimeout(handleResize, 200));
+      handleResize();
+
+      // インカメラ ⇔ 背面カメラ切替（iPhone / スマホ対応）
+      const cameraToggle = document.getElementById('camera-toggle');
+      const cameraLabel = document.getElementById('camera-label');
+      let switchingCamera = false;
+
+      function syncCameraButtonUI() {
+        const isRear = tracker.facingMode === 'environment';
+        cameraToggle.classList.toggle('active', isRear);
+        cameraLabel.textContent = isRear ? 'インカメラへ' : '背面カメラへ';
+      }
+
+      cameraToggle.addEventListener('click', async () => {
+        if (switchingCamera) return;
+        switchingCamera = true;
+        cameraToggle.disabled = true;
+
+        const targetMode = tracker.facingMode === 'user' ? 'environment' : 'user';
+        showToast(targetMode === 'environment' ? '背面カメラへ切り替え中...' : 'インカメラへ切り替え中...');
+
+        try {
+          const actualMode = await tracker.setFacingMode(targetMode);
+          syncCameraButtonUI();
+          showToast(actualMode === 'environment'
+            ? '背面カメラ（通常表示）に切り替えました'
+            : 'インカメラ（ミラー表示）に切り替えました'
+          );
+        } finally {
+          switchingCamera = false;
+          cameraToggle.disabled = false;
+        }
+      });
+
+      // 画像アップロードハンドラ
+      imageInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            renderer.setImage(img);
+            showToast(`画像を切り替えました: ${file.name}`);
+          };
+          img.onerror = () => {
+            showToast('画像の読み込みに失敗しました');
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+        // 同じファイルを再選択できるようにリセット
+        e.target.value = '';
+      });
+
+      // 合成モード切替（窓モード ⇔ 追従変形モード）
+      modeToggle.addEventListener('click', () => {
+        const nextMode = renderer.mode === 'window' ? 'transform' : 'window';
+        renderer.setMode(nextMode);
+        modeLabel.textContent = nextMode === 'window' ? '窓モード' : '追従変形モード';
+        showToast(nextMode === 'window'
+          ? 'モードA：窓モード（背景固定クリッピング）'
+          : 'モードB：追従変形モード（カード・ステッカー風）'
+        );
+      });
+
+      // デバッグ表示 ON/OFF トグル（デフォルト OFF）
+      debugToggle.addEventListener('click', () => {
+        const nextDebug = !renderer.debugEnabled;
+        renderer.setDebug(nextDebug);
+        debugToggle.classList.toggle('active', nextDebug);
+        debugLabel.textContent = nextDebug ? 'デバッグ: ON' : 'デバッグ: OFF';
+      });
+
+      // トラッキング開始
+      tracker.start().then(syncCameraButtonUI);
+    })();
+  </script>
+</body>
+</html>
